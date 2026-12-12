@@ -1,0 +1,636 @@
+// ============================================================================
+// HIS CLÍNICA - Modelo de datos (MVP)
+// Módulos: Admisiones, Agenda, Historia Clínica, Hospitalización, Facturación/RIPS
+// Contexto: Colombia (RIPS Res. 2275/2023, CIE-10, CUPS, POS/NO POS)
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// SEGURIDAD Y USUARIOS
+// ---------------------------------------------------------------------------
+
+enum Rol {
+  ADMIN
+  MEDICO
+  ENFERMERO
+  ADMISIONISTA
+  FACTURADOR
+}
+
+model Usuario {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  passwordHash   String
+  nombreCompleto String
+  rol            Rol      @default(ADMISIONISTA)
+  activo         Boolean  @default(true)
+  profesionalId  String?  @unique
+  profesional    Profesional? @relation(fields: [profesionalId], references: [id])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model Profesional {
+  id             String   @id @default(cuid())
+  tipoDocumento  TipoDocumento @default(CC)
+  numeroDocumento String  @unique
+  nombres        String
+  apellidos      String
+  registroMedico String?  // Registro médico (tarjeta profesional)
+  especialidad   String?  // Ej: "Medicina General", "Pediatría"
+  firmaBase64    String?  // Firma manuscrita del profesional (se estampa en los documentos)
+  activo         Boolean  @default(true)
+  usuario        Usuario?
+  citas          Cita[]
+  atenciones     Atencion[]
+  createdAt      DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// PACIENTES
+// ---------------------------------------------------------------------------
+
+enum TipoDocumento {
+  CC // Cédula de ciudadanía
+  TI // Tarjeta de identidad
+  CE // Cédula de extranjería
+  RC // Registro civil
+  PA // Pasaporte
+  MS // Menor sin identificación
+  AS // Adulto sin identificación
+  PT // Permiso temporal
+}
+
+enum Sexo {
+  MASCULINO
+  FEMENINO
+  OTRO
+}
+
+enum Regimen {
+  CONTRIBUTIVO
+  SUBSIDIADO
+  ESPECIAL
+  PARTICULAR
+}
+
+model Paciente {
+  id              String        @id @default(cuid())
+  tipoDocumento   TipoDocumento
+  numeroDocumento String        @unique
+  primerNombre    String
+  segundoNombre   String?
+  primerApellido  String
+  segundoApellido String?
+  fechaNacimiento DateTime
+  sexo            Sexo
+  telefono        String?
+  telefono2       String?
+  email           String?
+  ocupacion       String?       // Ocupación del paciente (catálogo DANE)
+  etnia           String?       // Etnia (dato sociodemográfico RIPS)
+  acudienteNombre     String?   // Responsable / acudiente
+  acudienteTelefono   String?
+  acudienteParentesco String?
+  direccion       String?
+  ciudad          String?
+  regimen         Regimen       @default(PARTICULAR)
+  eps             String?       // Nombre/código de la EPS
+  grupoSanguineo  String?       // Ej: "O+", "A-"
+  alergias        String?       // Texto libre (mejorar a tabla en fase 2)
+  activo          Boolean       @default(true)
+  citas           Cita[]
+  admisiones      Admision[]
+  facturas        Factura[]
+  consentimientos ConsentimientoFirmado[]
+  referencias     Referencia[]
+  turnos          Turno[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([primerApellido, primerNombre])
+}
+
+// ---------------------------------------------------------------------------
+// AGENDA / CITAS
+// ---------------------------------------------------------------------------
+
+enum EstadoCita {
+  PROGRAMADA
+  CONFIRMADA
+  ATENDIDA
+  CANCELADA
+  NO_ASISTIO
+}
+
+model Cita {
+  id            String     @id @default(cuid())
+  pacienteId    String
+  paciente      Paciente   @relation(fields: [pacienteId], references: [id])
+  profesionalId String
+  profesional   Profesional @relation(fields: [profesionalId], references: [id])
+  fechaHora     DateTime
+  duracionMin   Int        @default(20)
+  motivo        String?
+  estado        EstadoCita @default(PROGRAMADA)
+  notas         String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@index([profesionalId, fechaHora])
+  @@index([pacienteId])
+}
+
+// ---------------------------------------------------------------------------
+// ADMISIONES Y HOSPITALIZACIÓN
+// ---------------------------------------------------------------------------
+
+enum TipoAdmision {
+  CONSULTA_EXTERNA
+  URGENCIAS
+  HOSPITALIZACION
+}
+
+enum EstadoAdmision {
+  ACTIVA
+  EGRESADA
+  CANCELADA
+}
+
+enum EstadoCama {
+  DISPONIBLE
+  OCUPADA
+  MANTENIMIENTO
+}
+
+model Cama {
+  id         String     @id @default(cuid())
+  habitacion String     // Ej: "201"
+  numero     String     // Ej: "201-A"
+  estado     EstadoCama @default(DISPONIBLE)
+  admisiones Admision[]
+
+  @@unique([habitacion, numero])
+}
+
+model Admision {
+  id                 String         @id @default(cuid())
+  consecutivo        Int            @unique @default(autoincrement())
+  pacienteId         String
+  paciente           Paciente       @relation(fields: [pacienteId], references: [id])
+  tipo               TipoAdmision
+  fechaIngreso       DateTime       @default(now())
+  fechaEgreso        DateTime?
+  camaId             String?        // Solo hospitalización
+  cama               Cama?          @relation(fields: [camaId], references: [id])
+  estado             EstadoAdmision @default(ACTIVA)
+  hcCerrada          Boolean        @default(false) // Historia clínica cerrada = no editable
+  fechaCierreHC      DateTime?
+  cerradaPorId       String?
+  viaIngreso         String?        // Ej: "Consulta externa", "Urgencias", "Remisión"
+  diagnosticoIngreso String?        // CIE-10 de ingreso
+  motivoIngreso      String?
+  observaciones      String?
+  atenciones         Atencion[]
+  notas              NotaProfesional[]
+  escalasAplicadas   EscalaAplicada[]
+  facturas           Factura[]
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([pacienteId])
+  @@index([estado, tipo])
+}
+
+// ---------------------------------------------------------------------------
+// HISTORIA CLÍNICA (Res. 1995/1999 y Res. 3100/2019)
+// ---------------------------------------------------------------------------
+
+model Atencion {
+  id                    String     @id @default(cuid())
+  admisionId            String
+  admision              Admision   @relation(fields: [admisionId], references: [id])
+  profesionalId         String
+  profesional           Profesional @relation(fields: [profesionalId], references: [id])
+  fecha                 DateTime   @default(now())
+
+  // Anamnesis
+  motivoConsulta        String
+  enfermedadActual      String
+  antecedentes          String?
+
+  // Examen físico - signos vitales
+  tensionSistolica      Int?
+  tensionDiastolica     Int?
+  frecuenciaCardiaca    Int?
+  frecuenciaRespiratoria Int?
+  temperatura           Float?
+  saturacionO2          Int?
+  peso                  Float?     // kg
+  talla                 Float?     // cm
+  revisionPorSistemas   String?
+  examenFisico          String?
+
+  // Diagnósticos (CIE-10)
+  diagnosticoPrincipal  String     // Código CIE-10
+  diagnosticoRel1       String?
+  diagnosticoRel2       String?
+  causaExterna          String     @default("13") // Código RIPS: 13 = Enfermedad general
+  finalidadConsulta     String     @default("10") // Código RIPS: 10 = No aplica / curación
+  tipoDiagnostico       String     @default("2")  // 1=Impresión, 2=Confirmado nuevo, 3=Confirmado repetido
+
+  // Plan
+  planManejo            String?
+  incapacidadDias       Int?
+  recomendaciones       String?
+
+  formulas              Formula[]
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+
+  @@index([admisionId])
+  @@index([diagnosticoPrincipal])
+}
+
+// ---------------------------------------------------------------------------
+// NOTAS DE ENFERMERÍA Y OTROS PROFESIONALES (salud mental: psicología, TO, etc.)
+// ---------------------------------------------------------------------------
+
+enum TipoNota {
+  ENFERMERIA
+  PSICOLOGIA
+  TERAPIA_OCUPACIONAL
+  TRABAJO_SOCIAL
+  NUTRICION
+  FISIOTERAPIA
+  PSICHIATRIA
+  OTRO
+}
+
+model NotaProfesional {
+  id            String   @id @default(cuid())
+  admisionId    String
+  admision      Admision @relation(fields: [admisionId], references: [id])
+  tipo          TipoNota
+  autorNombre   String   // Nombre de quien escribe la nota
+  autorRol      String?  // Rol en el sistema
+  contenido     String
+  fecha         DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  @@index([admisionId])
+}
+
+// ---------------------------------------------------------------------------
+// TURNOS DE ATENCIÓN (integración del sistema de turnos al HIS)
+// El paciente llega a recepción: si va a sacar cita entra a la fila de
+// recepción; si va a consulta entra a la fila del médico, quien lo llama
+// desde la misma app. La pantalla de la sala anuncia el llamado en voz alta.
+// ---------------------------------------------------------------------------
+
+enum TipoTurno {
+  SACAR_CITA   // Va a solicitar una cita → fila de recepción
+  CITA_MEDICA  // Va a consulta médica → fila del profesional
+  FACTURACION  // Va a pagos/facturación
+}
+
+enum EstadoTurno {
+  EN_ESERA
+  LLAMADO
+  ATENDIDO
+  CANCELADO
+}
+
+model Turno {
+  id           String      @id @default(cuid())
+  codigo       String      // CM-1, SC-3, CP-2 (P = prioridad: discapacidad, adulto mayor...)
+  tipo         TipoTurno
+  prioridad    Boolean     @default(false) // Pasa primero en la fila
+  pacienteId   String?     // Si el paciente está registrado en el sistema
+  paciente     Paciente?   @relation(fields: [pacienteId], references: [id])
+  nombreInvitado String?   // Persona sin registro previo (walk-in)
+  servicio     String?     // Servicio/specialidad solicitado
+  profesionalId String?    // Para CITA_MEDICA: médico al que corresponde (opcional)
+  estado       EstadoTurno @default(EN_ESERA)
+  consultorio  String?     // Ej: "Consultorio 3" (se asigna al llamar)
+  llamadoAt    DateTime?
+  atendidoAt   DateTime?
+  createdAt    DateTime    @default(now())
+
+  @@index([estado, tipo])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// ESCALAS CLÍNICAS VALORADAS (Plutchik, PHQ-9, GAD-7, Mini-Mental, Barthel...)
+// ---------------------------------------------------------------------------
+
+model EscalaDefinicion {
+  id                String  @id @default(cuid())
+  codigo            String  @unique // PLUTCHIK, PHQ9, GAD7...
+  nombre            String  // Ej: "Escala de riesgo suicida de Plutchik"
+  descripcion       String?
+  preguntasJson     Json    // [{id, texto, opciones: [{valor, etiqueta}]}]
+  interpretacionJson Json   // [{min, max, etiqueta}] rangos del puntaje total
+  activa            Boolean @default(true)
+  aplicaciones      EscalaAplicada[]
+}
+
+model EscalaAplicada {
+  id             String  @id @default(cuid())
+  admisionId     String
+  admision       Admision @relation(fields: [admisionId], references: [id])
+  codigoEscala   String
+  escala         EscalaDefinicion @relation(fields: [codigoEscala], references: [codigo])
+  respuestasJson Json    // {"1": 1, "2": 0, ...}
+  puntaje        Int
+  interpretacion String
+  aplicadaPor    String  // Nombre del profesional que la aplicó
+  fecha          DateTime @default(now())
+
+  @@index([admisionId])
+  @@index([codigoEscala])
+}
+
+// ---------------------------------------------------------------------------
+// REFERENCIA Y CONTRARREFERENCIA
+// ---------------------------------------------------------------------------
+
+enum TipoReferencia {
+  REFERENCIA       // Enviar el paciente a otra institución
+  CONTRAREFERENCIA // Recibir de vuelta al paciente con informe
+}
+
+model Referencia {
+  id             String   @id @default(cuid())
+  pacienteId     String
+  paciente       Paciente @relation(fields: [pacienteId], references: [id])
+  admisionId     String?
+  tipo           TipoReferencia
+  institucion    String   // Destino (en referencia) u origen (en contrarreferencia)
+  servicio       String?  // Especialidad/servicio solicitado o informado
+  motivo         String
+  resumenClinico String
+  diagnostico    String   // CIE-10 principal de la referencia
+  recomendaciones String?
+  profesionalNombre String // Profesional que elabora el documento
+  fecha          DateTime @default(now())
+
+  @@index([pacienteId])
+}
+
+// ---------------------------------------------------------------------------
+// CONSENTIMIENTOS INFORMADOS
+// ---------------------------------------------------------------------------
+
+model ConsentimientoPlantilla {
+  id       String  @id @default(cuid())
+  nombre   String  @unique // Ej: "Consentimiento informado para hospitalización"
+  texto    String  // Texto del consentimiento (con placeholders [PACIENTE], [FECHA])
+  activa   Boolean @default(true)
+  firmas   ConsentimientoFirmado[]
+}
+
+model ConsentimientoFirmado {
+  id            String   @id @default(cuid())
+  pacienteId    String
+  paciente      Paciente @relation(fields: [pacienteId], references: [id])
+  admisionId    String?
+  plantillaId   String
+  plantilla     ConsentimientoPlantilla @relation(fields: [plantillaId], references: [id])
+  acepta        Boolean
+  acompananteNombre String?
+  acompananteParentesco String?
+  testigoNombre String?
+  firmaBase64   String?  // Firma manuscrita capturada en pantalla (imagen PNG)
+  firmadoPor    String   // Usuario del sistema que diligenció
+  fecha         DateTime @default(now())
+
+  @@index([pacienteId])
+}
+
+// ---------------------------------------------------------------------------
+// AUDITORÍA (trazabilidad completa — requisito MinSalud)
+// ---------------------------------------------------------------------------
+
+model AuditoriaLog {
+  id            String   @id @default(cuid())
+  usuarioNombre String
+  usuarioEmail  String?
+  rol           String?
+  accion        String   // CREAR | MODIFICAR | ELIMINAR | EMITIR | ANULAR | CERRAR_HC...
+  entidad       String   // PACIENTE | ADMISION | ATENCION | FACTURA...
+  entidadId     String?
+  detalle       String?  // Resumen legible del cambio
+  ruta          String?  // Método HTTP + ruta
+  createdAt     DateTime @default(now())
+
+  @@index([entidad, entidadId])
+  @@index([createdAt])
+}
+model Formula {
+  id            String   @id @default(cuid())
+  atencionId    String
+  atencion      Atencion @relation(fields: [atencionId], references: [id])
+  medicamento   String
+  codigoAtc     String?  // Código ATC
+  esPos         Boolean  @default(true) // Plan Obligatorio de Salud
+  dosis         String   // Ej: "500 mg"
+  frecuencia    String   // Ej: "Cada 8 horas"
+  duracionDias  Int
+  cantidad      Int      @default(1)
+  observaciones String?
+  createdAt     DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// CONVENIOS Y TARIFAS (manuales SOAT / ISS / propios)
+// ---------------------------------------------------------------------------
+
+enum ManualTarifario {
+  SOAT
+  ISS_2001
+  PROPIO
+}
+
+model Convenio {
+  id              String          @id @default(cuid())
+  nombre          String          // Ej: "EPS Sura Contributivo"
+  entidad         String          // Nombre del pagador/EPS
+  manual          ManualTarifario @default(PROPIO)
+  porcentaje      Float           @default(100) // % sobre la tarifa base (ej: 110 = tarifa +10%)
+  activo          Boolean         @default(true)
+  tarifas         Tarifa[]
+  facturas        Factura[]
+  cuentas         CuentaCobro[]
+  createdAt       DateTime        @default(now())
+}
+
+model Tarifa {
+  id          String   @id @default(cuid())
+  convenioId  String
+  convenio    Convenio @relation(fields: [convenioId], references: [id])
+  codigoCups  String   // Código CUPS del procedimiento/consulta
+  descripcion String
+  precioBase  Float
+  activo      Boolean  @default(true)
+
+  @@unique([convenioId, codigoCups])
+}
+
+// ---------------------------------------------------------------------------
+// FACTURACIÓN Y RIPS (Res. 2275 de 2023 - MinSalud / Factura electrónica DIAN)
+// ---------------------------------------------------------------------------
+
+enum EstadoFactura {
+  BORRADOR
+  EMITIDA
+  PAGADA
+  ANULADA
+  RADICADA // Incluida en una cuenta de cobro radicada a la EPS
+}
+
+// ---------------------------------------------------------------------------
+// COPAGOS Y CUOTAS MODERADORAS (parámetros por vigencia, editables por admin)
+// ---------------------------------------------------------------------------
+
+model ParametrosCopago {
+  id        String  @id @default(cuid())
+  vigencia  Int     @unique // año
+  smmlv     Float   // Salario mínimo mensual legal vigente
+  rangosJson Json   // Valores por régimen/tipo: { subsidiado: {CONSULTA: x, ...}, contributivo: {porcentaje, topeSmmlv} }
+  nota      String? // Referencia normativa / aclaración
+  activo    Boolean @default(true)
+}
+
+// ---------------------------------------------------------------------------
+// RADICACIÓN DE CUENTAS Y GLOSAS (cartera con las EPS)
+// ---------------------------------------------------------------------------
+
+enum EstadoCuenta {
+  RADICADA
+  EN_ESTUDIO
+  GLOSADA
+  PAGADA
+  CERRADA
+}
+
+model CuentaCobro {
+  id              String       @id @default(cuid())
+  numero          String       @unique // Ej: CTA-0001
+  convenioId      String?
+  convenio        Convenio?    @relation(fields: [convenioId], references: [id])
+  entidad         String       // EPS / pagador a quien se radica
+  fechaRadicacion DateTime     @default(now())
+  valorRadicado   Float        @default(0)
+  valorGlosado    Float        @default(0)
+  valorAceptado   Float        @default(0) // glosas levantadas/aceptadas por la EPS
+  valorPagado     Float        @default(0)
+  estado          EstadoCuenta @default(RADICADA)
+  observaciones   String?
+  facturas        Factura[]
+  glosas          Glosa[]
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([entidad])
+  @@index([estado])
+}
+
+enum EstadoGlosa {
+  RADICADA     // La EPS glosó
+  RESPONDIDA   // Se envió respuesta con soportes
+  LEVANTADA    // La EPS aceptó (se recupera el valor)
+  PARCIAL      // Aceptó parcialmente
+  ACEPTADA     // Se asumió la glosa (se pierde el valor)
+}
+
+model Glosa {
+  id             String       @id @default(cuid())
+  cuentaId       String
+  cuenta         CuentaCobro  @relation(fields: [cuentaId], references: [id])
+  facturaId      String?
+  codigoMotivo   String       // Código de glosa (ej: FA, TA, CO, CG...)
+  motivo         String
+  valorGlosado   Float
+  respuesta      String?
+  valorAceptado  Float?       // Valor que la EPS finalmente reconoce tras la respuesta
+  estado         EstadoGlosa  @default(RADICADA)
+  fechaGlosa     DateTime     @default(now())
+  fechaRespuesta DateTime?
+}
+
+// Referencia de convenio → cuentas de cobro
+// (relación agregada en el modelo Convenio)
+
+model Factura {
+  id          String        @id @default(cuid())
+  numero      String        @unique // Ej: "FAC-0001"
+  pacienteId  String
+  paciente    Paciente      @relation(fields: [pacienteId], references: [id])
+  admisionId  String?
+  admision    Admision?     @relation(fields: [admisionId], references: [id])
+  cuentaId    String?       // Cuenta de cobro a la que fue radicada
+  cuenta      CuentaCobro?  @relation(fields: [cuentaId], references: [id])
+  convenioId  String?
+  convenio    Convenio?     @relation(fields: [convenioId], references: [id])
+  fecha       DateTime      @default(now())
+  estado      EstadoFactura @default(BORRADOR)
+  copago      Float         @default(0)
+  subtotal    Float         @default(0)
+  total       Float         @default(0)
+  notas       String?
+  items       FacturaItem[]
+  rips        RipsDocumento?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+model FacturaItem {
+  id            String  @id @default(cuid())
+  facturaId     String
+  factura       Factura @relation(fields: [facturaId], references: [id], onDelete: Cascade)
+  tipo          String  @default("CONSULTA") // CONSULTA | PROCEDIMIENTO | MEDICAMENTO | OTRO
+  codigo        String? // CUPS o código interno
+  descripcion   String
+  cantidad      Int     @default(1)
+  valorUnitario Float
+  valorTotal    Float
+}
+
+// Documento RIPS JSON (estructura Res. 2275/2023) generado desde la factura
+model RipsDocumento {
+  id          String   @id @default(cuid())
+  facturaId   String   @unique
+  factura     Factura  @relation(fields: [facturaId], references: [id])
+  numDocumentoIdObligado String  // NIT de la IPS
+  contenido   Json     // JSON RIPS completo
+  generadoAt  DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// CATÁLOGOS (CIE-10 y CUPS - subconjunto semilla, ampliables)
+// ---------------------------------------------------------------------------
+
+model Cie10 {
+  codigo      String  @id // Ej: "J069"
+  descripcion String
+
+  @@index([descripcion])
+}
+
+model Cups {
+  codigo      String  @id // Ej: "890201"
+  descripcion String
+  categoria   String? // CONSULTA | PROCEDIMIENTO | LABORATORIO | IMAGENOLOGIA
+
+  @@index([descripcion])
+}
